@@ -27,7 +27,7 @@ final class Scanner {
         long total(){return code+data;}
     }
     static class Result {
-        long total,free; int skipped,hashErrors,similarErrors,appErrors; boolean appAuthorized,similarDone;
+        long total,free; int skipped,hashErrors,similarErrors,appErrors; boolean appAuthorized,similarDone,duplicatesOutdated,appStatsStale;
         final Map<String,List<Item>> categories=new LinkedHashMap<>();
         final List<List<Item>> exact=new ArrayList<>(), similar=new ArrayList<>();
         final List<Item> backups=new ArrayList<>(), whatsapp=new ArrayList<>();
@@ -36,6 +36,17 @@ final class Scanner {
         int files(){int n=0;for(List<Item> l:categories.values())n+=l.size();return n;}
         long reclaim(){long n=0;for(List<Item> g:exact)for(int i=1;i<g.size();i++)n+=g.get(i).bytes;return n;}
         int copies(){int n=0;for(List<Item> g:exact)n+=g.size()-1;return n;}
+    }
+    static void removeItems(Result r,Collection<File> files){
+        if(r==null)return;Set<File> deleted=new HashSet<>(files);
+        for(List<Item> l:r.categories.values())l.removeIf(i->deleted.contains(i.file));
+        r.backups.removeIf(i->deleted.contains(i.file));r.whatsapp.removeIf(i->deleted.contains(i.file));
+        for(List<List<Item>> groups:Arrays.asList(r.exact,r.similar)){for(List<Item> g:groups)g.removeIf(i->deleted.contains(i.file));groups.removeIf(g->g.size()<2);}
+        r.free=Environment.getExternalStorageDirectory().getUsableSpace();
+        if(r.appAuthorized)r.appStatsStale=true;
+    }
+    static void addItems(Result r,Collection<File> files){if(r==null)return;for(File f:files){if(!f.isFile())continue;Item it=new Item(f);List<Item> l=r.categories.get(it.category);l.removeIf(i->i.file.equals(f));l.add(it);if(whatsapp(f)){r.whatsapp.removeIf(i->i.file.equals(f));r.whatsapp.add(it);}if(backup(f)){r.backups.removeIf(i->i.file.equals(f));r.backups.add(it);}}
+        for(List<Item> l:r.categories.values())l.sort((a,b)->Long.compare(b.bytes,a.bytes));r.backups.sort((a,b)->Long.compare(b.modified,a.modified));r.free=Environment.getExternalStorageDirectory().getUsableSpace();r.duplicatesOutdated=true;if(r.appAuthorized)r.appStatsStale=true;
     }
     static boolean whatsapp(File f){String p=f.getAbsolutePath().toLowerCase(Locale.ROOT);return p.contains("/com.whatsapp/")||p.contains("/com.whatsapp.w4b/")||p.contains("/whatsapp/")||p.contains("/whatsapp business/");}
     static boolean backup(File f){String n=f.getName().toLowerCase(Locale.ROOT);return whatsapp(f)&&(n.startsWith("msgstore")||n.matches(".*\\.crypt[0-9]*$"));}
@@ -68,22 +79,39 @@ final class Scanner {
                 try{
                     if(f.isDirectory()){File[] children=f.listFiles();if(children==null){r.skipped++;continue;}for(File child:children)stack.push(child);}
                     else if(f.isFile()){Item it=new Item(f);r.categories.get(it.category).add(it);if(whatsapp(f))r.whatsapp.add(it);if(backup(f))r.backups.add(it);
-                        if(it.bytes>0&&(it.category.equals("Fotos")||it.category.equals("Vídeos")))sizes.computeIfAbsent(it.category+":"+it.bytes,k->new ArrayList<>()).add(it);
+                        if(it.bytes>0)sizes.computeIfAbsent(Long.toString(it.bytes),k->new ArrayList<>()).add(it);
                         if(++count%250==0)progress.accept("Inventariando "+count+" arquivos…");
                     }
                 }catch(SecurityException e){r.skipped++;}
             }
         }
-        int hashed=0;for(List<Item> candidates:sizes.values()){
-            check();if(candidates.size()<2)continue;Map<String,List<Item>> hashes=new HashMap<>();
-            for(Item it:candidates){check();try{String h=hash(it.file);if(it.file.length()==it.bytes&&it.file.lastModified()==it.modified)hashes.computeIfAbsent(h,k->new ArrayList<>()).add(it);else r.hashErrors++;}catch(IOException|SecurityException e){r.hashErrors++;}if(++hashed%10==0)progress.accept("Comparando conteúdo: "+hashed+" arquivos…");}
-            for(List<Item> g:hashes.values())if(g.size()>1){g.sort(Comparator.comparing((Item i)->i.file.getAbsolutePath()));r.exact.add(g);}
+        int totalCandidates=0;for(List<Item> g:sizes.values())if(g.size()>1)totalCandidates+=g.size();
+        int sampled=0,hashed=0;
+        for(List<Item> candidates:sizes.values()){
+            check();if(candidates.size()<2)continue;
+            Map<String,List<Item>> samples=new HashMap<>();
+            for(Item it:candidates){check();try{String h=sample(it.file,it.bytes);if(current(it))samples.computeIfAbsent(h,k->new ArrayList<>()).add(it);else r.hashErrors++;}catch(IOException|SecurityException e){r.hashErrors++;}
+                if(++sampled%25==0)progress.accept("Filtrando candidatos: "+sampled+" / "+totalCandidates+" • "+hashed+" verificações completas");
+            }
+            for(Map.Entry<String,List<Item>> entry:samples.entrySet()){
+                List<Item> batch=entry.getValue();if(batch.size()<2)continue;Map<String,List<Item>> hashes=new HashMap<>();
+                for(Item it:batch){check();try{String h=it.bytes<=196608?entry.getKey():hash(it.file);if(current(it))hashes.computeIfAbsent(h,k->new ArrayList<>()).add(it);else r.hashErrors++;}catch(IOException|SecurityException e){r.hashErrors++;}
+                    if(++hashed%5==0)progress.accept("Confirmando duplicatas: "+hashed+" arquivos • "+sampled+" / "+totalCandidates+" candidatos");
+                }
+                for(List<Item> g:hashes.values())if(g.size()>1){g.sort(Comparator.comparing((Item i)->i.file.getAbsolutePath()));r.exact.add(g);}
+            }
         }
+        progress.accept("Organizando "+r.files()+" arquivos e "+r.exact.size()+" grupos…");
         r.exact.sort((a,b)->Long.compare((b.size()-1L)*b.get(0).bytes,(a.size()-1L)*a.get(0).bytes));
         if(visual){visual(r,progress);r.similarDone=true;}
         for(List<Item> l:r.categories.values())l.sort((a,b)->Long.compare(b.bytes,a.bytes));r.backups.sort((a,b)->Long.compare(b.modified,a.modified));
         r.appAuthorized=appAuthorized;if(appAuthorized){progress.accept("Consultando espaço dos aplicativos…");apps(ctx,r,progress);}
         return r;
+    }
+    static boolean current(Item i){return i.file.isFile()&&i.file.length()==i.bytes&&i.file.lastModified()==i.modified;}
+    static String sample(File f,long bytes)throws IOException,InterruptedException{
+        if(bytes<=196608)return hash(f);
+        try{MessageDigest md=MessageDigest.getInstance("SHA-256");try(RandomAccessFile in=new RandomAccessFile(f,"r")){byte[] b=new byte[65536];for(long offset:new long[]{0,(bytes-b.length)/2,bytes-b.length}){check();in.seek(offset);in.readFully(b);md.update(b);}}return Base64.getEncoder().encodeToString(md.digest());}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
     }
     static String hash(File f) throws IOException,InterruptedException {
         try{MessageDigest md=MessageDigest.getInstance("SHA-256");try(InputStream in=new BufferedInputStream(new FileInputStream(f))){byte[] b=new byte[262144];int n;while((n=in.read(b))!=-1){check();md.update(b,0,n);}}return Base64.getEncoder().encodeToString(md.digest());}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
