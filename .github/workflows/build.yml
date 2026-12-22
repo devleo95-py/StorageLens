@@ -31,9 +31,9 @@ jobs:
       - name: Verificar e nomear APK
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk StorageLens-1.2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StorageLens-1.3.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: StorageLens-1.2
-          path: StorageLens-1.2.apk
+          name: StorageLens-1.3
+          path: StorageLens-1.3.apk
           if-no-files-found: error
