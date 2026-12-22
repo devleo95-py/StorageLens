@@ -1,5 +1,13 @@
 name: Gerar APK
-on: [workflow_dispatch, push]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_history_only:
+        description: 'Publicar APKs históricos 1.0 a 1.4 sem recompilar'
+        type: boolean
+        default: false
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: true
@@ -8,6 +16,7 @@ permissions:
   actions: read
 jobs:
   apk:
+    if: ${{ !inputs.publish_history_only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -47,14 +56,15 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.apk.result == 'success' || inputs.publish_history_only) }}
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read
     env:
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+      ACTIONS_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v5
@@ -62,6 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Falha na publicação. Se o GitHub retornar HTTP 403, configure RELEASE_TOKEN com Contents e Workflows: Read and write no repositório StorageLens."' ERR
           while read -r version run commit; do
             tag="v$version"
             asset="StorageLens-$version.apk"
@@ -70,7 +81,7 @@ jobs:
               continue
             fi
             dir="$(mktemp -d)"
-            gh run download "$run" --name "StorageLens-$version" --dir "$dir"
+            GH_TOKEN="$ACTIONS_TOKEN" gh run download "$run" --name "StorageLens-$version" --dir "$dir"
             test -s "$dir/$asset"
             if gh release view "$tag" >/dev/null 2>&1; then
               gh release upload "$tag" "$dir/$asset"
@@ -81,13 +92,14 @@ jobs:
             fi
             rm -rf "$dir"
           done <<'VERSIONS'
-          1.0 50525270583 07eee14468ff14ddec9e4652869f1e8e84b2ef26
+          1.0 50525270583 d7fe2e84d2006c6749af900d6b107aa7df4a73f9
           1.1 50554698528 2e5cb5a54640d70369d7f24f7d7182401632f9d7
           1.2 51045419769 b4b957ef8343431a497174bb927e0f60e22fc624
           1.3 51054609831 622a67162f7360a55570aaf4440507984f1ad39b
           1.4 51056627258 81d8595547b1b6589a00091cf5b19ed262f0ad28
           VERSIONS
       - name: Publicar versão atual automaticamente
+        if: ${{ !inputs.publish_history_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -100,7 +112,7 @@ jobs:
             exit 0
           fi
           dir="$(mktemp -d)"
-          gh run download "$GITHUB_RUN_ID" --name "StorageLens-$VERSION" --dir "$dir"
+          GH_TOKEN="$ACTIONS_TOKEN" gh run download "$GITHUB_RUN_ID" --name "StorageLens-$VERSION" --dir "$dir"
           test -s "$dir/$asset"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$dir/$asset"
