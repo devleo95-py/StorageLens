@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private final ThreadPoolExecutor thumbs=new ThreadPoolExecutor(2,2,10,TimeUnit.SECONDS,new LinkedBlockingDeque<Runnable>(32),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final android.util.LruCache<String,Bitmap> thumbnails=new android.util.LruCache<String,Bitmap>(8*1024*1024){@Override protected int sizeOf(String key,Bitmap b){return b.getByteCount();}};
     private final Handler main=new Handler(Looper.getMainLooper());
-    private Future<?> job; private volatile int generation=0; private boolean running=false,visual=false,deleting=false; private Scanner.Result result;
+    private Future<?> job; private volatile int generation=0; private boolean running=false,visual=false,deleting=false; private Scanner.Result result,appStats;
     private LinearLayout root,body; private TextView status; private ScrollView scroll; private String page="Resumo",filter="Fotos"; private int limit=20;
     private StorageScope scanScope; private String scanCategory="Todas",duplicateCategory="Todas";
     private File folder=null; private final LinkedHashMap<File,Scanner.Item> selected=new LinkedHashMap<>(); private ArrayList<Scanner.Item> clipboard=new ArrayList<>(); private boolean cut=false; private TextView selectionLabel;
@@ -105,8 +105,9 @@ public class MainActivity extends Activity {
         if(page.equals("Mais")){toolsPage();return;}
         if(page.equals("Origens de aplicativos")){appSources();return;}
         if(page.equals("Configurar análise")){scanOptions();return;}
+        if(page.equals("Apps")){applications();return;}
+        if(page.equals("WhatsApp")){whatsapp();return;}
         if(result==null){LinearLayout c=card(body);line(c,"Nenhuma análise realizada",20,FG,true);line(c,"Inicie uma análise para visualizar os resultados reais do aparelho.",14,MUTED,false);btn(c,"Ir para resumo",true,()->navigate("Resumo"));return;}
-        if((page.equals("Apps")&&!result.appAuthorized)||(page.equals("WhatsApp")&&!result.scope.id.equals("all")&&!result.scope.id.startsWith("app:com.whatsapp"))){LinearLayout c=card(body);line(c,"Este painel requer uma análise específica",18,FG,true);line(c,"O resultado atual tem outro escopo ou não possui estatísticas autorizadas.",13,MUTED,false);if(page.equals("Apps")&&!usageAllowed())btn(c,"Autorizar estatísticas",false,()->setting(Settings.ACTION_USAGE_ACCESS_SETTINGS,false));btn(c,"Analisar todos os armazenamentos",true,()->chooseScope(StorageScope.all(this)));return;}
         switch(page){case "Arquivos":files();break;case "Duplicados":duplicates();break;case "Apps":applications();break;case "WhatsApp":whatsapp();break;}
     }
     private void chooseScope(StorageScope scope){
@@ -117,7 +118,7 @@ public class MainActivity extends Activity {
     private void requestFiles(){new AlertDialog.Builder(this).setTitle("Autorizar acesso aos arquivos").setMessage("Permita acesso aos arquivos compartilhados para analisar e gerenciar o armazenamento. Dados privados dos aplicativos continuam protegidos pelo Android.").setPositiveButton("Autorizar",(d,w)->setting(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,true)).setNegativeButton("Cancelar",null).show();}
     private void appSources(){
         if(!Environment.isExternalStorageManager()){actionCard(body,"folder","Autorizar acesso aos arquivos","Permissão especial para armazenamento compartilhado.",this::requestFiles);return;}
-        line(body,"Pastas compartilhadas de aplicativos",18,FG,true);line(body,"Identificação por Android/media/nome.do.pacote e pastas públicas padrão conhecidas. Não acessa dados privados.",12,MUTED,false);gap(body,10);
+        line(body,"Pastas compartilhadas de aplicativos",18,FG,true);line(body,"Identificação por Android/media/nome.do.pacote e pastas públicas usuais, quando existentes. A pasta não comprova qual app criou cada arquivo. Dados privados permanecem protegidos.",12,MUTED,false);gap(body,10);
         for(StorageScope source:StorageScope.apps(this)){String desc=source.roots.isEmpty()?"Nenhuma pasta compartilhada localizada":source.roots.size()+" pasta(s) padrão encontrada(s)";actionCard(body,source.id.startsWith("app:com.whatsapp")?"chat":"apps",source.label,desc,()->chooseScope(source));}
         actionCard(body,"folder","Selecionar outra pasta","Use o navegador para analisar uma pasta de aplicativo que não foi identificada automaticamente.",()->navigate("Pastas"));
     }
@@ -144,7 +145,7 @@ public class MainActivity extends Activity {
         final StorageScope scope=scanScope;final String cat=scanCategory;final boolean usage=stats&&usageAllowed();if(stats&&!usage){new AlertDialog.Builder(this).setTitle("Acesso de uso necessário").setMessage("Autorize o acesso de uso para consultar os tamanhos dos aplicativos.").setPositiveButton("Autorizar",(d,w)->setting(Settings.ACTION_USAGE_ACCESS_SETTINGS,false)).setNegativeButton("Cancelar",null).show();return;}
         running=true;final int token=++generation;render();
         job=worker.submit(()->{try{Scanner.Result next=Scanner.run(getApplicationContext(),scope,cat,quick,duplicates,includeSimilar,usage,msg->main.post(()->{if(generation==token&&running&&status!=null)status.setText(msg);}));
-            main.post(()->{if(generation==token){result=next;selected.clear();filter=cat.equals("Todas")?"Fotos":cat;duplicateCategory=cat;limit=20;running=false;page=duplicates?"Duplicados":"Arquivos";render();}});
+            main.post(()->{if(generation==token){result=next;if(next.appAuthorized)appStats=next;selected.clear();filter=cat.equals("Todas")?"Fotos":cat;duplicateCategory=cat;limit=20;running=false;page=duplicates?"Duplicados":"Arquivos";render();}});
         }catch(InterruptedException ignored){}catch(Exception e){main.post(()->{if(generation==token){running=false;render();toast("Análise interrompida: "+e.getClass().getSimpleName());}});}});
     }
     private void resultHeader(LinearLayout p){
@@ -155,7 +156,7 @@ public class MainActivity extends Activity {
         btn(p,"Alterar origem / análise",false,()->{scanScope=result.scope;scanCategory=result.categoryFilter;navigate("Configurar análise");});
     }
     private void home(){
-        actionCard(body,"chat","WhatsApp / WhatsApp Business","Análise por categoria das pastas padrão de mensagens e mídias.",()->navigate("Origens de aplicativos"));
+        actionCard(body,"chat","WhatsApp / WhatsApp Business","Análise por categoria das pastas padrão de mensagens e mídias.",()->navigate("WhatsApp"));
         actionCard(body,"drive","Armazenamento interno","Fotos, vídeos, áudios, documentos, APKs e outros arquivos.",()->chooseScope(StorageScope.internal(this)));
         actionCard(body,"drive","Cartão SD / USB","Analise e gerencie arquivos da memória externa acessível.",()->chooseScope(StorageScope.external(this)));
         actionCard(body,"apps","Outros aplicativos","Encontre mídias nas pastas compartilhadas dos aplicativos.",()->navigate("Origens de aplicativos"));
@@ -237,7 +238,7 @@ public class MainActivity extends Activity {
         selectionPanel(card(body),items);for(int i=0;i<Math.min(limit,items.size());i++)selectable(body,items.get(i));more(body,Math.max(items.size(),dirs.size()));
     }
     private void goFolder(File f){folder=f;selected.clear();limit=20;render();}
-    @Override public void onBackPressed(){if(!running&&page.equals("Pastas")&&folder!=null){File parent=folder.getParentFile();try{FileOps.safe(this,parent);goFolder(parent);}catch(Exception e){goFolder(null);}return;}if(!running&&!page.equals("Resumo")){navigate("Resumo");return;}super.onBackPressed();}
+    @Override public void onBackPressed(){if(!running&&page.equals("Pastas")&&folder!=null){File parent=folder.getParentFile();try{FileOps.safe(this,parent);goFolder(parent);}catch(Exception e){goFolder(null);}return;}if(!running&&page.equals("Configurar análise")){navigate(scanScope!=null&&scanScope.app?"Origens de aplicativos":"Resumo");return;}if(!running&&!page.equals("Resumo")){navigate("Resumo");return;}super.onBackPressed();}
     private void newFolder(){final File parent=folder;EditText e=new EditText(this);e.setSingleLine(true);e.setHint("Nome da pasta");new AlertDialog.Builder(this).setTitle("Criar pasta").setView(e).setNegativeButton("Cancelar",null).setPositiveButton("Criar",(d,w)->{try{File f=FileOps.child(this,parent,e.getText().toString().trim());if(!f.mkdir())throw new java.io.IOException();render();toast("Pasta criada.");}catch(Exception ex){toast("Nome inválido, já existente ou pasta sem permissão.");}}).show();}
     private void chooseClipboard(List<Scanner.Item> items){if(items.isEmpty()){toast("Selecione os arquivos.");return;}new AlertDialog.Builder(this).setTitle("Transferir arquivos").setItems(new String[]{"Copiar","Mover"},(d,i)->setClipboard(items,i==1)).setNegativeButton("Cancelar",null).show();}
     private void setClipboard(List<Scanner.Item> items,boolean move){clipboard=new ArrayList<>(items);cut=move;page="Pastas";folder=null;selected.clear();limit=20;render();toast("Navegue até o destino e toque em "+(move?"Mover":"Colar")+".");}
@@ -247,7 +248,7 @@ public class MainActivity extends Activity {
             List<File> removed=new ArrayList<>(),added=new ArrayList<>();String message;
             try{op.run(removed,added);message="Operação concluída: "+removed.size()+" removido(s), "+added.size()+" novo(s).";}catch(Exception e){message="Operação parcial ou não concluída: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());}
             ArrayList<String> scan=new ArrayList<>();for(File x:removed)scan.add(x.getPath());for(File x:added)scan.add(x.getPath());if(!scan.isEmpty())try{MediaScannerConnection.scanFile(getApplicationContext(),scan.toArray(new String[0]),null,null);}catch(Exception ignored){}
-            final String feedback=message;main.post(()->{if(generation==token){Scanner.removeItems(result,removed);if(!added.isEmpty())Scanner.addItems(result,added);for(File x:removed)selected.remove(x);selected.clear();running=false;deleting=false;render();toast(feedback);}});
+            final String feedback=message;main.post(()->{if(generation==token){Scanner.removeItems(result,removed);if(!added.isEmpty())Scanner.addItems(result,added);if(appStats!=null)appStats.appStatsStale=true;for(File x:removed)selected.remove(x);selected.clear();running=false;deleting=false;render();toast(feedback);}});
         });
     }
     private void rename(Scanner.Item it){EditText e=new EditText(this);e.setSingleLine(true);e.setText(it.file.getName());new AlertDialog.Builder(this).setTitle("Renomear arquivo").setView(e).setNegativeButton("Cancelar",null).setPositiveButton("Salvar",(d,w)->{String name=e.getText().toString().trim();if(name.equals(it.file.getName()))return;operate("Renomeando…",(removed,added)->{if(!FileOps.unchanged(it))throw new java.io.IOException("Arquivo modificado");File src=FileOps.safe(this,it.file),dst=FileOps.child(this,src.getParentFile(),name);if(!src.renameTo(dst))throw new java.io.IOException("Não foi possível renomear");removed.add(it.file);added.add(dst);});}).show();}
@@ -316,8 +317,37 @@ public class MainActivity extends Activity {
     }
 
     private void showSimilar(List<Scanner.Item> g){gallery(g,false);}
-    private void applications(){LinearLayout c=card(body);line(c,"Aplicativos por consumo",22,FG,true);if(!result.appAuthorized){line(c,"Autorize acesso de uso e refaça a análise.",14,MUTED,false);btn(c,"Autorizar estatísticas",true,()->setting(Settings.ACTION_USAGE_ACCESS_SETTINGS,false));return;}line(c,result.apps.size()+" apps consultados • "+result.appErrors+" consultas indisponíveis",13,ACCENT,false);if(result.appStatsStale)line(c,"Consumo dos apps: valores da última análise; arquivos removidos já foram descontados do inventário.",12,AMBER,false);line(c,"Total = app + dados (cache já incluso nos dados). Não some com as categorias de arquivos; pode haver sobreposição.",12,MUTED,false);for(int i=0;i<Math.min(limit,result.apps.size());i++){Scanner.App a=result.apps.get(i);LinearLayout d=card(body);line(d,(i+1)+". "+a.name+"  •  "+size(a.total()),16,FG,true);line(d,a.pkg+(a.system?" • Sistema":""),11,MUTED,false);line(d,"App: "+size(a.code)+" | Dados: "+size(a.data)+" | Cache: "+size(a.cache),13,ACCENT,false);btn(d,"Abrir informações do aplicativo",false,()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+a.pkg)));}catch(Exception e){toast("Informações indisponíveis.");}});}more(body,result.apps.size());}
-    private void whatsapp(){LinearLayout c=card(body);line(c,"WhatsApp e WhatsApp Business",20,FG,true);line(c,size(Scanner.sum(result.whatsapp))+" em arquivos compartilhados encontrados",22,ACCENT,true);for(String name:Scanner.CATEGORIES){long bytes=0;int count=0;for(Scanner.Item i:result.whatsapp)if(i.category.equals(name)){bytes+=i.bytes;count++;}if(count>0)line(c,name+": "+count+" • "+size(bytes),14,FG,false);}LinearLayout b=card(body);line(b,"Possíveis backups locais",18,FG,true);line(b,result.backups.size()+" arquivos • "+size(Scanner.sum(result.backups)),15,ACCENT,true);if(result.backups.isEmpty())line(b,"Nenhum backup local identificado nas pastas acessíveis. Isso não comprova ausência de backup.",13,MUTED,false);else line(b,"Arquivo modificado mais recentemente: "+date(result.backups.get(0).modified)+". Não comprova que o backup é restaurável.",13,MUTED,false);for(int i=0;i<Math.min(limit,result.backups.size());i++)item(card(body),result.backups.get(i),false);more(body,result.backups.size());LinearLayout cloud=card(body);line(cloud,"Backup na nuvem",18,FG,true);line(cloud,"O aplicativo não tem acesso aos backups privados da conta. Para confirmar data, frequência e tamanho, abra WhatsApp > Configurações > Conversas > Backup de conversas.",13,MUTED,false);btn(cloud,"Abrir WhatsApp",true,()->openApp("com.whatsapp"));btn(cloud,"Abrir WhatsApp Business",false,()->openApp("com.whatsapp.w4b"));}
+    private void refreshAppStats(){
+        if(running)return;if(!usageAllowed()){setting(Settings.ACTION_USAGE_ACCESS_SETTINGS,false);return;}
+        running=true;final int token=++generation;render();if(status!=null)status.setText("Consultando estatísticas de aplicativos…");
+        job=worker.submit(()->{try{Scanner.Result stats=new Scanner.Result();stats.appAuthorized=true;Scanner.apps(getApplicationContext(),stats,msg->main.post(()->{if(generation==token&&status!=null)status.setText(msg);}));
+            main.post(()->{if(generation==token){appStats=stats;running=false;page="Apps";render();}});
+        }catch(InterruptedException ignored){}catch(Exception e){main.post(()->{if(generation==token){running=false;render();toast("Estatísticas indisponíveis.");}});}});
+    }
+    private void applications(){
+        LinearLayout c=card(body);line(c,"Aplicativos por consumo",22,FG,true);line(c,"Consulte o espaço de aplicativos sem escanear fotos ou arquivos.",13,MUTED,false);
+        btn(c,usageAllowed()?"Atualizar estatísticas":"Autorizar acesso de uso",true,this::refreshAppStats);
+        actionCard(body,"apps","Pastas de aplicativos","Gerencie as mídias compartilhadas de cada aplicativo.",()->navigate("Origens de aplicativos"));
+        if(appStats==null)return;Scanner.Result stats=appStats;line(c,stats.apps.size()+" apps consultados • "+stats.appErrors+" consultas indisponíveis",13,ACCENT,false);
+        if(stats.appStatsStale)line(c,"Estatísticas da última consulta. Atualize para novos valores.",12,AMBER,false);
+        line(c,"Total = app + dados (cache incluído nos dados). Não some com as categorias de arquivos, pois pode haver sobreposição.",12,MUTED,false);
+        for(int i=0;i<Math.min(limit,stats.apps.size());i++){Scanner.App a=stats.apps.get(i);LinearLayout d=card(body);line(d,(i+1)+". "+a.name+"  •  "+size(a.total()),16,FG,true);line(d,a.pkg+(a.system?" • Sistema":""),11,MUTED,false);line(d,"App: "+size(a.code)+" | Dados: "+size(a.data)+" | Cache: "+size(a.cache),13,ACCENT,false);btn(d,"Abrir informações do aplicativo",false,()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+a.pkg)));}catch(Exception e){toast("Informações indisponíveis.");}});}more(body,stats.apps.size());
+    }
+    private void whatsapp(){
+        line(body,"WhatsApp e WhatsApp Business",20,FG,true);
+        if(Environment.isExternalStorageManager()){for(StorageScope source:StorageScope.apps(this))if(source.id.startsWith("app:com.whatsapp"))actionCard(body,"chat",source.label,source.roots.isEmpty()?"Pasta compartilhada não localizada":"Fotos, vídeos, áudios, documentos, APKs e backups.",()->chooseScope(source));}
+        else btn(body,"Autorizar arquivos",true,this::requestFiles);
+        if(result!=null&&(result.scope.id.startsWith("app:com.whatsapp")||result.scope.id.equals("all"))){
+            LinearLayout c=card(body);line(c,"Último resultado • "+result.description(),14,ACCENT,true);line(c,size(Scanner.sum(result.whatsapp))+" de arquivos compartilhados do WhatsApp encontrados nesta sessão",18,FG,true);
+            for(String name:Scanner.CATEGORIES){if(!result.acceptsCategory(name))continue;long bytes=0;int count=0;for(Scanner.Item i:result.whatsapp)if(i.category.equals(name)){bytes+=i.bytes;count++;}if(count>0)line(c,name+": "+count+" • "+size(bytes),14,FG,false);}
+            if(!result.indexed&&result.acceptsCategory("Backups")){
+                ArrayList<Scanner.Item> backups=new ArrayList<>();for(Scanner.Item i:result.backups)if(Scanner.whatsapp(i.file))backups.add(i);
+                LinearLayout b=card(body);line(b,"Possíveis backups locais",18,FG,true);line(b,backups.size()+" arquivos • "+size(Scanner.sum(backups)),15,ACCENT,true);if(backups.isEmpty())line(b,"Nenhum candidato localizado no escopo analisado. Isso não comprova ausência de backup.",13,MUTED,false);
+                for(int i=0;i<Math.min(limit,backups.size());i++)selectable(body,backups.get(i));more(body,backups.size());
+            }else line(c,"Para verificar backups locais, analise a categoria Backups ou Todas nas pastas do WhatsApp.",12,AMBER,false);
+        }
+        LinearLayout cloud=card(body);line(cloud,"Backup na nuvem",18,FG,true);line(cloud,"O StorageLens não tem acesso aos backups privados da conta. Confira no WhatsApp > Configurações > Conversas > Backup de conversas.",13,MUTED,false);btn(cloud,"Abrir WhatsApp",true,()->openApp("com.whatsapp"));btn(cloud,"Abrir WhatsApp Business",false,()->openApp("com.whatsapp.w4b"));
+    }
     private void openApp(String pkg){try{Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i==null)toast("Aplicativo não encontrado.");else startActivity(i);}catch(Exception e){toast("Não foi possível abrir o aplicativo.");}}
     private void report(){if(result==null)return;StringBuilder b=new StringBuilder("StorageLens — Relatório local\n");b.append("Escopo: ").append(result.description()).append("\nDuplicatas pesquisadas: ").append(result.searchedDuplicates?"sim":"não").append("\n");b.append("Gerado em: ").append(date(System.currentTimeMillis())).append("\n");b.append("Armazenamento interno: ").append(size(result.total)).append(" | Livre: ").append(size(result.free)).append("\n");for(String name:Scanner.CATEGORIES)b.append(name).append(": ").append(result.categories.get(name).size()).append(" arquivos, ").append(size(Scanner.sum(result.categories.get(name)))).append("\n");b.append("Cópias extras: ").append(result.copies()).append(" | economia potencial: ").append(size(result.reclaim())).append("\nBackups locais candidatos: ").append(result.backups.size()).append(" | ").append(size(Scanner.sum(result.backups))).append("\nBackup em nuvem: não verificado\nEntradas ignoradas: ").append(result.skipped).append(" | Falhas de hash: ").append(result.hashErrors).append("\nApps (até 20 maiores):\n");for(int i=0;i<Math.min(20,result.apps.size());i++){Scanner.App a=result.apps.get(i);b.append(a.name).append(": ").append(size(a.total())).append("\n");}b.append("\nAs categorias e o consumo dos apps podem se sobrepor.\n");Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,b.toString());startActivity(Intent.createChooser(share,"Compartilhar relatório"));}
 }
