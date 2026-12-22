@@ -131,7 +131,7 @@ public class MainActivity extends Activity {
         if(scanScope==null){navigate("Resumo");return;}
         LinearLayout c=card(body);line(c,scanScope.label,22,ACCENT,true);line(c,"Origem selecionada",12,MUTED,true);
         for(File f:scanScope.roots)line(c,f.getPath(),11,MUTED,false);
-        line(body,"Escolha uma categoria",16,FG,true);categoryChoice(body,scanCategory,cat->{scanCategory=cat;render();});
+        line(body,"Escolha uma categoria",16,FG,true);line(body,"Deslize as abas para ver todas as categorias.",12,MUTED,false);categoryChoice(body,scanCategory,cat->{scanCategory=cat;render();});
         actionCard(body,"bolt","Análise rápida • todos os arquivos",scanScope.app||scanScope.id.startsWith("folder:")?"Lista a categoria nas pastas selecionadas, sem calcular hashes.":"Consulta os arquivos indexados pelo Android, sem calcular hashes.",()->startScoped(true,false,false,false));
         actionCard(body,"copy","Duplicatas • análise rápida","Compara arquivos da categoria selecionada e confirma conteúdo por SHA-256.",()->startScoped(true,true,false,false));
         actionCard(body,"scan","Análise completa • armazenamento","Percorre todas as pastas acessíveis da origem e lista os arquivos da categoria, inclusive não indexados.",()->startScoped(false,false,false,false));
@@ -145,7 +145,7 @@ public class MainActivity extends Activity {
         final StorageScope scope=scanScope;final String cat=scanCategory;final boolean usage=stats&&usageAllowed();if(stats&&!usage){new AlertDialog.Builder(this).setTitle("Acesso de uso necessário").setMessage("Autorize o acesso de uso para consultar os tamanhos dos aplicativos.").setPositiveButton("Autorizar",(d,w)->setting(Settings.ACTION_USAGE_ACCESS_SETTINGS,false)).setNegativeButton("Cancelar",null).show();return;}
         running=true;final int token=++generation;render();
         job=worker.submit(()->{try{Scanner.Result next=Scanner.run(getApplicationContext(),scope,cat,quick,duplicates,includeSimilar,usage,msg->main.post(()->{if(generation==token&&running&&status!=null)status.setText(msg);}));
-            main.post(()->{if(generation==token){result=next;if(next.appAuthorized)appStats=next;selected.clear();filter=cat.equals("Todas")?"Fotos":cat;duplicateCategory=cat;limit=20;running=false;page=duplicates?"Duplicados":"Arquivos";render();}});
+            main.post(()->{if(generation==token){result=next;if(next.appAuthorized)appStats=next;selected.clear();filter=cat;duplicateCategory=cat;limit=20;running=false;page=duplicates?"Duplicados":"Arquivos";render();}});
         }catch(InterruptedException ignored){}catch(Exception e){main.post(()->{if(generation==token){running=false;render();toast("Análise interrompida: "+e.getClass().getSimpleName());}});}});
     }
     private void resultHeader(LinearLayout p){
@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
             if(!result.indexed&&result.acceptsCategory("Backups")){
                 ArrayList<Scanner.Item> backups=new ArrayList<>();for(Scanner.Item i:result.backups)if(Scanner.whatsapp(i.file))backups.add(i);
                 LinearLayout b=card(body);line(b,"Possíveis backups locais",18,FG,true);line(b,backups.size()+" arquivos • "+size(Scanner.sum(backups)),15,ACCENT,true);if(backups.isEmpty())line(b,"Nenhum candidato localizado no escopo analisado. Isso não comprova ausência de backup.",13,MUTED,false);
-                for(int i=0;i<Math.min(limit,backups.size());i++)selectable(body,backups.get(i));more(body,backups.size());
+                selectionPanel(b,backups);for(int i=0;i<Math.min(limit,backups.size());i++)selectable(body,backups.get(i));more(body,backups.size());
             }else line(c,"Para verificar backups locais, analise a categoria Backups ou Todas nas pastas do WhatsApp.",12,AMBER,false);
         }
         LinearLayout cloud=card(body);line(cloud,"Backup na nuvem",18,FG,true);line(cloud,"O StorageLens não tem acesso aos backups privados da conta. Confira no WhatsApp > Configurações > Conversas > Backup de conversas.",13,MUTED,false);btn(cloud,"Abrir WhatsApp",true,()->openApp("com.whatsapp"));btn(cloud,"Abrir WhatsApp Business",false,()->openApp("com.whatsapp.w4b"));
