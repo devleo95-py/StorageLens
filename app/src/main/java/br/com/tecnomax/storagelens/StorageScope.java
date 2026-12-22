@@ -14,7 +14,8 @@ final class StorageScope {
         this.id=id;this.label=label;this.app=app;this.roots=Collections.unmodifiableList(new ArrayList<>(roots));
     }
     static String canonical(File f){try{return f.getCanonicalPath();}catch(IOException|SecurityException e){return null;}}
-    boolean contains(File f){String p=canonical(f);if(p==null)return false;for(File root:roots){String r=root.getPath();if(p.equals(r)||p.startsWith(r+"/"))return true;}return false;}
+    boolean contains(File f){String p=canonical(f);return p!=null&&containsPath(p);}
+    boolean containsPath(String p){for(File root:roots){String r=root.getPath();if(p.equals(r)||p.startsWith(r+"/"))return true;}return false;}
     static boolean allowed(String path,List<File> volumes){
         for(File root:volumes){String r=root.getPath();if(path.equals(r)||path.startsWith(r+"/")){String rel=path.substring(r.length());return !rel.equals("/Android/data")&&!rel.startsWith("/Android/data/")&&!rel.equals("/Android/obb")&&!rel.startsWith("/Android/obb/");}}return false;
     }
@@ -31,7 +32,11 @@ final class StorageScope {
         List<File> volumes=volumes(c);Map<String,List<File>> found=new LinkedHashMap<>();
         known(found,volumes,"com.whatsapp","WhatsApp");
         known(found,volumes,"com.whatsapp.w4b","WhatsApp Business");
-        known(found,volumes,"org.telegram.messenger","Telegram");
+        known(found,volumes,"org.telegram.messenger","Telegram","Download/Telegram","Pictures/Telegram","Movies/Telegram");
+        known(found,volumes,"com.instagram.android","Pictures/Instagram","Movies/Instagram");
+        known(found,volumes,"com.facebook.katana","Pictures/Facebook","DCIM/Facebook");
+        known(found,volumes,"com.zhiliaoapp.musically","Movies/TikTok","Pictures/TikTok");
+        known(found,volumes,"com.snapchat.android","Pictures/Snapchat","DCIM/Snapchat");
         for(File v:volumes){File dir=new File(v,"Android/media");File[] children=dir.listFiles();if(children==null)continue;for(File f:children){if(!f.isDirectory()||!f.getName().matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))continue;add(found.computeIfAbsent(f.getName(),k->new ArrayList<>()),f,volumes);}}
         ArrayList<StorageScope> out=new ArrayList<>();
         for(Map.Entry<String,List<File>> entry:found.entrySet()){
@@ -39,7 +44,7 @@ final class StorageScope {
             if(pkg.equals("com.whatsapp"))label="WhatsApp";
             else if(pkg.equals("com.whatsapp.w4b"))label="WhatsApp Business";
             else if(pkg.equals("org.telegram.messenger"))label="Telegram";
-            else{if(entry.getValue().isEmpty())continue;try{PackageManager pm=c.getPackageManager();label=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}}
+            else{if(entry.getValue().isEmpty())continue;if(pkg.equals("com.instagram.android"))label="Instagram";else if(pkg.equals("com.facebook.katana"))label="Facebook";else if(pkg.equals("com.zhiliaoapp.musically"))label="TikTok";else if(pkg.equals("com.snapchat.android"))label="Snapchat";try{PackageManager pm=c.getPackageManager();label=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}}
             out.add(new StorageScope("app:"+pkg,label,true,entry.getValue()));
         }
         return out;
