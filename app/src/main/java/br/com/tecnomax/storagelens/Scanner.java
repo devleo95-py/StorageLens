@@ -86,7 +86,7 @@ final class Scanner {
                 if(cursor==null)throw new IllegalStateException("Índice de mídia indisponível");
                 while(cursor.moveToNext()){check();String p=cursor.getString(0);if(p==null)continue;
                     try{File file=new File(p).getCanonicalFile();String canonical=file.getPath();
-                        if(!StorageScope.allowed(canonical,volumes)||!scope.contains(file)||!visited.add(canonical)||!file.isFile())continue;
+                        if(!StorageScope.allowed(canonical,volumes)||!scope.containsPath(canonical)||!visited.add(canonical)||!file.isFile())continue;
                         Item it=new Item(file);if(!r.acceptsCategory(it.category))continue;record(r,it,sizes,duplicates);
                         if(++count%250==0)progress.accept("Arquivos indexados: "+count);
                     }catch(IOException|SecurityException e){r.skipped++;}
