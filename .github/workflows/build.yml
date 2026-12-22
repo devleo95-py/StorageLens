@@ -5,6 +5,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -27,13 +28,82 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Identificar versão
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(sed -n "s/.*versionName '\([0-9][0-9.]*\)'.*/\1/p" app/build.gradle)
+          test -n "$VERSION"
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
       - run: gradle --no-daemon assembleDebug
       - name: Verificar e nomear APK
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk StorageLens-1.4.apk
+          cp app/build/outputs/apk/debug/app-debug.apk StorageLens-${{ steps.version.outputs.value }}.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: StorageLens-1.4
-          path: StorageLens-1.4.apk
+          name: StorageLens-${{ steps.version.outputs.value }}
+          path: StorageLens-${{ steps.version.outputs.value }}.apk
           if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: apk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Publicar versões anteriores sem substituir APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          while read -r version run commit; do
+            tag="v$version"
+            asset="StorageLens-$version.apk"
+            if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "$asset"; then
+              echo "$tag já possui o instalador original."
+              continue
+            fi
+            dir="$(mktemp -d)"
+            gh run download "$run" --name "StorageLens-$version" --dir "$dir"
+            test -s "$dir/$asset"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$dir/$asset"
+            else
+              latest=false
+              if [ "$version" = "1.4" ]; then latest=true; fi
+              gh release create "$tag" "$dir/$asset" --target "$commit" --title "StorageLens $version" --notes "APK original compilado e verificado no GitHub Actions (execução $run). Versão de teste com assinatura debug; pode exigir reinstalação se a assinatura divergir." --latest="$latest"
+            fi
+            rm -rf "$dir"
+          done <<'VERSIONS'
+          1.0 50525270583 07eee14468ff14ddec9e4652869f1e8e84b2ef26
+          1.1 50554698528 2e5cb5a54640d70369d7f24f7d7182401632f9d7
+          1.2 51045419769 b4b957ef8343431a497174bb927e0f60e22fc624
+          1.3 51054609831 622a67162f7360a55570aaf4440507984f1ad39b
+          1.4 51056627258 81d8595547b1b6589a00091cf5b19ed262f0ad28
+          VERSIONS
+      - name: Publicar versão atual automaticamente
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n "s/.*versionName '\([0-9][0-9.]*\)'.*/\1/p" app/build.gradle)
+          test -n "$VERSION"
+          tag="v$VERSION"
+          asset="StorageLens-$VERSION.apk"
+          if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "$asset"; then
+            echo "Versão $tag já publicada; mantendo o APK existente."
+            exit 0
+          fi
+          dir="$(mktemp -d)"
+          gh run download "$GITHUB_RUN_ID" --name "StorageLens-$VERSION" --dir "$dir"
+          test -s "$dir/$asset"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dir/$asset"
+          else
+            gh release create "$tag" "$dir/$asset" --target "$GITHUB_SHA" --title "StorageLens $VERSION" --notes "APK de teste compilado e assinatura verificada pelo GitHub Actions. Atualizações exigem incremento de versão e podem exigir reinstalação se a assinatura mudar." --latest
+          fi
