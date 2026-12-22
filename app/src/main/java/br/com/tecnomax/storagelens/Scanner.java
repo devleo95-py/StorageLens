@@ -76,11 +76,11 @@ final class Scanner {
         Set<String> visited=new HashSet<>();Map<String,List<Item>> sizes=new HashMap<>();int count=0;
         if(photosOnly){
             r.roots.add("MediaStore • fotos indexadas dos volumes acessíveis");
-            Set<String> seen=new HashSet<>();
+            Set<String> seen=new HashSet<>();List<String> allowedRoots=new ArrayList<>();for(File root:roots)try{allowedRoots.add(root.getCanonicalPath());}catch(IOException ignored){}
             try(Cursor cursor=ctx.getContentResolver().query(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),new String[]{MediaStore.Images.Media.DATA},null,null,null)){
                 if(cursor==null)throw new IllegalStateException("Índice de fotos indisponível");
-                while(cursor.moveToNext()){check();String p=cursor.getString(0);if(p==null||!seen.add(p))continue;
-                    try{File file=FileOps.safe(ctx,new File(p));if(!file.isFile())continue;Item it=new Item(file);if(!it.category.equals("Fotos"))continue;r.categories.get("Fotos").add(it);if(it.bytes>0)sizes.computeIfAbsent(Long.toString(it.bytes),k->new ArrayList<>()).add(it);if(whatsapp(file))r.whatsapp.add(it);if(++count%250==0)progress.accept("Fotos indexadas: "+count);
+                while(cursor.moveToNext()){check();String p=cursor.getString(0);if(p==null)continue;
+                    try{File file=new File(p).getCanonicalFile();String canonical=file.getPath();boolean allowed=false;for(String root:allowedRoots){if(canonical.startsWith(root+"/")){String rel=canonical.substring(root.length());allowed=!rel.startsWith("/Android/data/")&&!rel.startsWith("/Android/obb/");break;}}if(!allowed||!seen.add(canonical)||!file.isFile())continue;Item it=new Item(file);if(!it.category.equals("Fotos"))continue;r.categories.get("Fotos").add(it);if(it.bytes>0)sizes.computeIfAbsent(Long.toString(it.bytes),k->new ArrayList<>()).add(it);if(whatsapp(file))r.whatsapp.add(it);if(++count%250==0)progress.accept("Fotos indexadas: "+count);
                     }catch(IOException|SecurityException e){r.skipped++;}
                 }
             }
@@ -126,7 +126,7 @@ final class Scanner {
     static boolean current(Item i){return i.file.isFile()&&i.file.length()==i.bytes&&i.file.lastModified()==i.modified;}
     static String sample(File f,long bytes)throws IOException,InterruptedException{
         if(bytes<=196608)return hash(f);
-        try{MessageDigest md=MessageDigest.getInstance("SHA-256");try(RandomAccessFile in=new RandomAccessFile(f,"r")){byte[] b=new byte[65536];for(long offset:new long[]{0,(bytes-b.length)/2,bytes-b.length}){check();in.seek(offset);in.readFully(b);md.update(b);}}return Base64.getEncoder().encodeToString(md.digest());}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+        try{MessageDigest md=MessageDigest.getInstance("SHA-256");try(RandomAccessFile in=new RandomAccessFile(f,"r")){byte[] b=new byte[16384];for(long offset:new long[]{0,(bytes-b.length)/2,bytes-b.length}){check();in.seek(offset);in.readFully(b);md.update(b);}}return Base64.getEncoder().encodeToString(md.digest());}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
     }
     static String hash(File f) throws IOException,InterruptedException {
         try{MessageDigest md=MessageDigest.getInstance("SHA-256");try(InputStream in=new BufferedInputStream(new FileInputStream(f))){byte[] b=new byte[262144];int n;while((n=in.read(b))!=-1){check();md.update(b,0,n);}}return Base64.getEncoder().encodeToString(md.digest());}catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
