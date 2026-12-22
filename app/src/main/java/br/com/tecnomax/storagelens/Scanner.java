@@ -30,12 +30,14 @@ final class Scanner {
         long total(){return code+data;}
     }
     static class Result {
-        long total,free,elapsedMs; int cacheHits; boolean photosOnly; int skipped,hashErrors,similarErrors,appErrors; boolean appAuthorized,similarDone,duplicatesOutdated,appStatsStale;
+        long total,free,elapsedMs; int cacheHits; boolean photosOnly,indexed,searchedDuplicates; StorageScope scope; String categoryFilter="Todas"; int skipped,hashErrors,similarErrors,appErrors; boolean appAuthorized,similarDone,duplicatesOutdated,appStatsStale;
         final Map<String,List<Item>> categories=new LinkedHashMap<>();
         final List<List<Item>> exact=new ArrayList<>(), similar=new ArrayList<>();
         final List<Item> backups=new ArrayList<>(), whatsapp=new ArrayList<>();
         final List<App> apps=new ArrayList<>(); final List<String> roots=new ArrayList<>();
         Result(){for(String c:CATEGORIES)categories.put(c,new ArrayList<>());}
+        boolean acceptsCategory(String category){return categoryFilter.equals("Todas")||categoryFilter.equals(category);}
+        String description(){return scope.label+" • "+categoryFilter+(indexed?" • índice Android":" • pastas acessíveis");}
         int files(){int n=0;for(List<Item> l:categories.values())n+=l.size();return n;}
         long reclaim(){long n=0;for(List<Item> g:exact)for(int i=1;i<g.size();i++)n+=g.get(i).bytes;return n;}
         int copies(){int n=0;for(List<Item> g:exact)n+=g.size()-1;return n;}
@@ -48,7 +50,7 @@ final class Scanner {
         r.free=Environment.getExternalStorageDirectory().getUsableSpace();
         if(r.appAuthorized)r.appStatsStale=true;
     }
-    static void addItems(Result r,Collection<File> files){if(r==null)return;for(File f:files){if(!f.isFile())continue;Item it=new Item(f);List<Item> l=r.categories.get(it.category);l.removeIf(i->i.file.equals(f));l.add(it);if(whatsapp(f)){r.whatsapp.removeIf(i->i.file.equals(f));r.whatsapp.add(it);}if(backup(f)){r.backups.removeIf(i->i.file.equals(f));r.backups.add(it);}}
+    static void addItems(Result r,Collection<File> files){if(r==null)return;for(File f:files){if(!f.isFile()||!r.scope.contains(f))continue;Item it=new Item(f);if(!r.acceptsCategory(it.category))continue;List<Item> l=r.categories.get(it.category);l.removeIf(i->i.file.equals(f));l.add(it);if(whatsapp(f)){r.whatsapp.removeIf(i->i.file.equals(f));r.whatsapp.add(it);}if(backup(f)){r.backups.removeIf(i->i.file.equals(f));r.backups.add(it);}}
         for(List<Item> l:r.categories.values())l.sort((a,b)->Long.compare(b.bytes,a.bytes));r.backups.sort((a,b)->Long.compare(b.modified,a.modified));r.free=Environment.getExternalStorageDirectory().getUsableSpace();r.duplicatesOutdated=true;if(r.appAuthorized)r.appStatsStale=true;
     }
     static boolean whatsapp(File f){String p=f.getAbsolutePath().toLowerCase(Locale.ROOT);return p.contains("/com.whatsapp/")||p.contains("/com.whatsapp.w4b/")||p.contains("/whatsapp/")||p.contains("/whatsapp business/");}
@@ -67,35 +69,40 @@ final class Scanner {
     }
     static long sum(List<Item> items){long n=0;for(Item i:items)n+=i.bytes;return n;}
     static void check() throws InterruptedException {if(Thread.currentThread().isInterrupted())throw new InterruptedException();}
-    static Result run(Context ctx,boolean visual,boolean appAuthorized,boolean photosOnly,Consumer<String> progress) throws InterruptedException {
+    static Result run(Context ctx,StorageScope scope,String categoryFilter,boolean quick,boolean duplicates,boolean visual,boolean appAuthorized,Consumer<String> progress) throws InterruptedException {
         long started=SystemClock.elapsedRealtime();try(ScanCache cache=new ScanCache(ctx)){
-        Result r=new Result();r.photosOnly=photosOnly; File primary=Environment.getExternalStorageDirectory();r.total=primary.getTotalSpace();r.free=primary.getUsableSpace();
-        List<File> roots=new ArrayList<>();roots.add(primary);
-        StorageManager sm=ctx.getSystemService(StorageManager.class);
-        if(sm!=null)for(StorageVolume v:sm.getStorageVolumes()){File f=v.getDirectory();if(!v.isPrimary()&&f!=null&&(Environment.MEDIA_MOUNTED.equals(v.getState())||Environment.MEDIA_MOUNTED_READ_ONLY.equals(v.getState())))roots.add(f);}
+        Result r=new Result();r.scope=scope;r.categoryFilter=categoryFilter;r.photosOnly=categoryFilter.equals("Fotos");r.searchedDuplicates=duplicates;
+        List<File> volumes=StorageScope.volumes(ctx);List<File> roots=scope.roots;
+        r.indexed=quick&&!scope.app&&!scope.id.startsWith("folder:");
+        File primary=Environment.getExternalStorageDirectory();r.total=primary.getTotalSpace();r.free=primary.getUsableSpace();
         Set<String> visited=new HashSet<>();Map<String,List<Item>> sizes=new HashMap<>();int count=0;
-        if(photosOnly){
-            r.roots.add("MediaStore • fotos indexadas dos volumes acessíveis");
-            Set<String> seen=new HashSet<>();List<String> allowedRoots=new ArrayList<>();for(File root:roots)try{allowedRoots.add(root.getCanonicalPath());}catch(IOException ignored){}
-            try(Cursor cursor=ctx.getContentResolver().query(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),new String[]{MediaStore.Images.Media.DATA},null,null,null)){
-                if(cursor==null)throw new IllegalStateException("Índice de fotos indisponível");
+        for(File root:roots)r.roots.add(root.getPath());
+        if(r.indexed&&!roots.isEmpty()){
+            String selection=null;android.net.Uri uri=MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+            if(categoryFilter.equals("Fotos"))uri=MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL);
+            else if(categoryFilter.equals("Vídeos"))uri=MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL);
+            else if(categoryFilter.equals("Áudios"))uri=MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL);
+            try(Cursor cursor=ctx.getContentResolver().query(uri,new String[]{MediaStore.MediaColumns.DATA},selection,null,null)){
+                if(cursor==null)throw new IllegalStateException("Índice de mídia indisponível");
                 while(cursor.moveToNext()){check();String p=cursor.getString(0);if(p==null)continue;
-                    try{File file=new File(p).getCanonicalFile();String canonical=file.getPath();boolean allowed=false;for(String root:allowedRoots){if(canonical.startsWith(root+"/")){String rel=canonical.substring(root.length());allowed=!rel.startsWith("/Android/data/")&&!rel.startsWith("/Android/obb/");break;}}if(!allowed||!seen.add(canonical)||!file.isFile())continue;Item it=new Item(file);if(!it.category.equals("Fotos"))continue;r.categories.get("Fotos").add(it);if(it.bytes>0)sizes.computeIfAbsent(Long.toString(it.bytes),k->new ArrayList<>()).add(it);if(whatsapp(file))r.whatsapp.add(it);if(++count%250==0)progress.accept("Fotos indexadas: "+count);
+                    try{File file=new File(p).getCanonicalFile();String canonical=file.getPath();
+                        if(!StorageScope.allowed(canonical,volumes)||!scope.contains(file)||!visited.add(canonical)||!file.isFile())continue;
+                        Item it=new Item(file);if(!r.acceptsCategory(it.category))continue;record(r,it,sizes,duplicates);
+                        if(++count%250==0)progress.accept("Arquivos indexados: "+count);
                     }catch(IOException|SecurityException e){r.skipped++;}
                 }
             }
-        }else for(File root:roots){String rootPath;try{rootPath=root.getCanonicalPath();}catch(IOException|SecurityException e){r.skipped++;continue;}r.roots.add(root.getAbsolutePath());ArrayDeque<File> stack=new ArrayDeque<>();stack.push(root);
+        }else for(File root:roots){
+            String rootPath=StorageScope.canonical(root);if(rootPath==null){r.skipped++;continue;}
+            ArrayDeque<File> stack=new ArrayDeque<>();stack.push(root);
             while(!stack.isEmpty()){
-                check();File f=stack.pop();String path;
-                try{path=f.getCanonicalPath();}catch(IOException|SecurityException e){r.skipped++;continue;}
-                if(!path.equals(rootPath)&&!path.startsWith(rootPath+File.separator)){r.skipped++;continue;}if(!visited.add(path))continue;
-                if(path.endsWith("/Android/data")||path.endsWith("/Android/obb")){r.skipped++;continue;}
-                try{
-                    if(f.isDirectory()){File[] children=f.listFiles();if(children==null){r.skipped++;continue;}for(File child:children)stack.push(child);}
-                    else if(f.isFile()){Item it=new Item(f);r.categories.get(it.category).add(it);if(whatsapp(f))r.whatsapp.add(it);if(backup(f))r.backups.add(it);
-                        if(it.bytes>0)sizes.computeIfAbsent(Long.toString(it.bytes),k->new ArrayList<>()).add(it);
-                        if(++count%250==0)progress.accept("Inventariando "+count+" arquivos…");
-                    }
+                check();File f=stack.pop();String path=StorageScope.canonical(f);
+                if(path==null||(!path.equals(rootPath)&&!path.startsWith(rootPath+"/"))||!StorageScope.allowed(path,volumes)){r.skipped++;continue;}
+                if(!visited.add(path))continue;
+                try{File canonical=new File(path);
+                    if(canonical.isDirectory()){File[] children=canonical.listFiles();if(children==null){r.skipped++;continue;}for(File child:children)stack.push(child);}
+                    else if(canonical.isFile()){Item it=new Item(canonical);if(!r.acceptsCategory(it.category))continue;record(r,it,sizes,duplicates);
+                        if(++count%250==0)progress.accept("Arquivos encontrados: "+count);}
                 }catch(SecurityException e){r.skipped++;}
             }
         }
@@ -117,11 +124,15 @@ final class Scanner {
         }
         progress.accept("Organizando "+r.files()+" arquivos e "+r.exact.size()+" grupos…");
         r.exact.sort((a,b)->Long.compare((b.size()-1L)*b.get(0).bytes,(a.size()-1L)*a.get(0).bytes));
-        if(visual){visual(r,progress,cache);r.similarDone=true;}
+        if(visual&&r.acceptsCategory("Fotos")){visual(r,progress,cache);r.similarDone=true;}
         for(List<Item> l:r.categories.values())l.sort((a,b)->Long.compare(b.bytes,a.bytes));r.backups.sort((a,b)->Long.compare(b.modified,a.modified));
-        r.appAuthorized=appAuthorized&&!photosOnly;if(r.appAuthorized){progress.accept("Consultando espaço dos aplicativos…");apps(ctx,r,progress);}
+        r.appAuthorized=appAuthorized&&scope.id.equals("all")&&categoryFilter.equals("Todas")&&!quick;if(r.appAuthorized){progress.accept("Consultando espaço dos aplicativos…");apps(ctx,r,progress);}
         r.cacheHits=cache.hits;r.elapsedMs=SystemClock.elapsedRealtime()-started;cache.finish();return r;
         }
+    }
+    private static void record(Result r,Item it,Map<String,List<Item>> sizes,boolean duplicates){
+        r.categories.get(it.category).add(it);if(whatsapp(it.file))r.whatsapp.add(it);if(backup(it.file))r.backups.add(it);
+        if(duplicates&&it.bytes>0)sizes.computeIfAbsent(it.category+":"+it.bytes,k->new ArrayList<>()).add(it);
     }
     static boolean current(Item i){return i.file.isFile()&&i.file.length()==i.bytes&&i.file.lastModified()==i.modified;}
     static String sample(File f,long bytes)throws IOException,InterruptedException{
